@@ -10,6 +10,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Preparar proyecto
+        run: |
+          if [ ! -f settings.gradle ]; then
+            unzip -oq app_v3.zip
+          fi
+          ls
+          test -f settings.gradle
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
