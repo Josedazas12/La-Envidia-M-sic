@@ -51,6 +51,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' "$PROYECTO/app/build.gradle")
+          CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' "$PROYECTO/app/build.gradle")
           python3 - "$VERSION" "$PROYECTO" > notas.md <<'PY'
           import json, sys
           data = json.load(open(sys.argv[2] + "/app/src/main/assets/www/novedades.json", encoding="utf-8"))
@@ -62,4 +63,4 @@ jobs:
               print("\n".join("• " + i for i in items))
           PY
           cp "$PROYECTO/app/build/outputs/apk/release/app-release.apk" "LaEnvidiaMusic-$VERSION.apk"
-          gh release create "$VERSION" "LaEnvidiaMusic-$VERSION.apk" --title "$VERSION" --notes-file notas.md --latest
+          gh release create "$VERSION-$CODE" "LaEnvidiaMusic-$VERSION.apk" --title "$VERSION" --notes-file notas.md --latest
