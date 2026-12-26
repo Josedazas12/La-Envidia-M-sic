@@ -1,48 +1,65 @@
-name: Build Signed Release APK
+name: Publicar actualización
+
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [app_v2.zip]
   workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
-  build-release:
+  publicar:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Preparar proyecto
+      - name: Descomprimir app_v2.zip
         run: |
-          if [ ! -f settings.gradle ]; then
-            unzip -oq app_v3.zip
-          fi
-          ls
-          test -f settings.gradle
+          unzip -q app_v2.zip -d "$RUNNER_TEMP/proyecto"
+          SETTINGS=$(find "$RUNNER_TEMP/proyecto" -name settings.gradle | head -1)
+          test -n "$SETTINGS" || { echo "El zip no contiene el proyecto"; exit 1; }
+          echo "PROYECTO=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Decode Keystore
+      - name: Preparar la firma
         env:
-          DATA: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p app/keystore
-          F=app/keystore/release.jks
-          echo "$DATA" | base64 -d > $F
-      - name: Build APK
+          test -n "$KEYSTORE_B64" || { echo "Falta el secreto ANDROID_KEYSTORE_BASE64"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/firma.jks"
+      - name: Compilar
         env:
-          KEYSTORE_FILE: keystore/release.jks
+          KEYSTORE_FILE: ${{ runner.temp }}/firma.jks
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleRelease
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-apk
-          path: app/build/outputs/apk/release/*.apk
-      - if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app/build/outputs/apk/release/*.apk
+        run: gradle -p "$PROYECTO" :app:assembleRelease --no-daemon
+      - name: Comprobar que la firma es la de la app instalada
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$PROYECTO/app/build/outputs/apk/release/app-release.apk" \
+            | grep -qi 4a114004fc91e53091202b17db2dc8494743c312f5d2f9146689a53aa628bb16 \
+            || { echo "Esta llave no es la de la app instalada: Android no dejaría actualizar"; exit 1; }
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' "$PROYECTO/app/build.gradle")
+          python3 - "$VERSION" "$PROYECTO" > notas.md <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[2] + "/app/src/main/assets/www/novedades.json", encoding="utf-8"))
+          entry = next((e for e in data if e["version"] == sys.argv[1]), None)
+          if not entry:
+              sys.exit("Agrega las novedades de " + sys.argv[1] + " en novedades.json")
+          for title, items in entry["secciones"].items():
+              print(title + ":")
+              print("\n".join("• " + i for i in items))
+          PY
+          cp "$PROYECTO/app/build/outputs/apk/release/app-release.apk" "LaEnvidiaMusic-$VERSION.apk"
+          gh release create "$VERSION" "LaEnvidiaMusic-$VERSION.apk" --title "$VERSION" --notes-file notas.md --latest
